@@ -1,0 +1,213 @@
+import SwiftUI
+
+struct PlayItem: Identifiable {
+    let movie: Movie
+    var id: Int { return movie.id }
+}
+
+/// A movie or a series: banner, buttons, description and (for a series) seasons and episodes.
+struct DetailView: View {
+    let card: Card
+    @EnvironmentObject var session: Session
+    @EnvironmentObject var library: Library
+    @State private var season = 0
+    @State private var playing: PlayItem?
+    @State private var showPass = false
+    @State private var notice: String?
+
+    private var playTarget: Movie {
+        if !card.isSeries { return card.movie }
+        for ep in card.episodes {
+            let s = library.progress[ep.id] ?? 0
+            if s >= 30 && !library.isFinished(ep, seconds: s) { return ep }
+        }
+        return card.episodes.first ?? card.movie
+    }
+
+    private var playLabel: String {
+        let t = playTarget
+        let s = library.progress[t.id] ?? 0
+        let resume = s >= 30 && !library.isFinished(t, seconds: s)
+        var text = resume ? "Resume" : "Play"
+        if card.isSeries {
+            text += " S" + String(t.season) + " E" + String(t.episode)
+        }
+        return text
+    }
+
+    private var info: String {
+        var parts: [String] = []
+        if card.year > 0 { parts.append(String(card.year)) }
+        if card.isSeries {
+            parts.append(card.subtitle)
+        } else if !card.movie.durationText.isEmpty {
+            parts.append(card.movie.durationText)
+        }
+        let g = card.movie.genres.trimmingCharacters(in: .whitespaces)
+        if !g.isEmpty { parts.append(g) }
+        return parts.joined(separator: " · ")
+    }
+
+    private var seasonEpisodes: [Movie] {
+        return card.episodes.filter { $0.season == season }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                ZStack(alignment: .bottom) {
+                    CoverImage(card: card, wide: true)
+                        .frame(height: 260)
+                    LinearGradient(colors: [Color.clear, Theme.bg], startPoint: .center, endPoint: .bottom)
+                        .frame(height: 260)
+                }
+                .frame(height: 260)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    if !card.vj.isEmpty {
+                        VjBadge(name: card.vj)
+                    }
+                    Text(card.title)
+                        .font(.system(size: 28, weight: .heavy))
+                        .foregroundColor(.white)
+                    HStack(spacing: 8) {
+                        if card.rating > 0 { RatingBadge(rating: card.rating) }
+                        Text(info)
+                            .font(.footnote)
+                            .foregroundColor(Theme.muted)
+                    }
+                    HStack(spacing: 10) {
+                        Button {
+                            play(playTarget)
+                        } label: {
+                            Label(playLabel, systemImage: "play.fill")
+                        }
+                        .buttonStyle(PrimaryButtonStyle())
+
+                        Button {
+                            library.toggleList(card, session: session)
+                        } label: {
+                            Label(library.isInList(card) ? "In My List" : "My List",
+                                  systemImage: library.isInList(card) ? "checkmark" : "plus")
+                        }
+                        .buttonStyle(PrimaryButtonStyle(filled: false))
+                    }
+                    if !card.desc.isEmpty {
+                        Text(card.desc)
+                            .font(.subheadline)
+                            .foregroundColor(Color(white: 0.85))
+                    }
+                    if card.isSeries {
+                        episodesSection
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 30)
+            }
+        }
+        .background(Theme.bg)
+        .ignoresSafeArea(edges: .top)
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            if season == 0 {
+                season = playTarget.season
+            }
+        }
+        .fullScreenCover(item: $playing) { item in
+            PlayerScreen(movie: item.movie)
+        }
+        .sheet(isPresented: $showPass) {
+            PassView()
+        }
+        .alert("CineVault", isPresented: Binding(get: { notice != nil }, set: { newValue in
+            if !newValue { notice = nil }
+        })) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(notice ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var episodesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if card.seasons.count > 1 {
+                Picker("Season", selection: $season) {
+                    ForEach(card.seasons, id: \.self) { s in
+                        Text("Season " + String(s)).tag(s)
+                    }
+                }
+                .pickerStyle(.segmented)
+            } else {
+                Text("Episodes")
+                    .font(.title3.bold())
+                    .foregroundColor(.white)
+            }
+            ForEach(seasonEpisodes) { ep in
+                Button {
+                    play(ep)
+                } label: {
+                    EpisodeRow(movie: ep)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 8)
+    }
+
+    private func play(_ m: Movie) {
+        if library.access.needsPass && !library.access.active {
+            showPass = true
+            return
+        }
+        if !m.playable {
+            let kind = m.ext.isEmpty ? "This file" : "A ." + m.ext.uppercased() + " file"
+            notice = kind + " cannot be played on an iPhone. The iPhone plays MP4, M4V and MOV videos."
+            return
+        }
+        playing = PlayItem(movie: m)
+    }
+}
+
+struct EpisodeRow: View {
+    let movie: Movie
+    @EnvironmentObject var library: Library
+
+    private var fraction: Double {
+        let s = library.progress[movie.id] ?? 0
+        if movie.minutes <= 0 || s <= 0 { return 0 }
+        return min(1.0, Double(s) / Double(movie.minutes * 60))
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text("E" + String(movie.episode))
+                .font(.system(size: 15, weight: .bold))
+                .foregroundColor(.white)
+                .frame(width: 44, height: 44)
+                .background(Theme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Episode " + String(movie.episode))
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundColor(.white)
+                if !movie.durationText.isEmpty {
+                    Text(movie.durationText)
+                        .font(.caption)
+                        .foregroundColor(Theme.muted)
+                }
+                if fraction > 0 {
+                    ProgressView(value: fraction)
+                        .tint(Theme.accent)
+                }
+            }
+            Spacer()
+            Image(systemName: movie.playable ? "play.circle.fill" : "exclamationmark.circle")
+                .font(.system(size: 26))
+                .foregroundColor(movie.playable ? Theme.accent : Theme.muted)
+        }
+        .padding(10)
+        .background(Theme.card.opacity(0.55))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+}
